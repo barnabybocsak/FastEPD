@@ -1922,6 +1922,9 @@ int iPitch;
                    u8 = s[0];
                 }
             } // for tx
+            if (u8Mask != 0xf0) { // write final partial byte
+                s[0] = u8;
+            }
         } // for ty 
     }
 } /* bbepInvertRect() */
