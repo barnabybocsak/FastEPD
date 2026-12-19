@@ -3784,6 +3784,8 @@ static int IRAM_ATTR bbepPartialUpdate(FASTEPDSTATE *pState, bool bKeepOn, int i
 // caller schedule pushes per pixel (e.g. low-latency pen ink, where new pixels
 // start darkening on the very next pass). Turns the panel power on and leaves
 // it on; finish with a pass of all-NULL rows (neutral) before powering off.
+// If a row times out, the pass stops, the power is turned off and the error
+// is returned.
 // Panels with BB_PANEL_FLAG_MIRROR_X are not supported yet.
 //
 int bbepRawPass(FASTEPDSTATE *pState, const uint8_t * const *ppRows)
@@ -3796,8 +3798,9 @@ int bbepRawPass(FASTEPDSTATE *pState, const uint8_t * const *ppRows)
     if (ppRows == NULL) return BBEP_ERROR_BAD_PARAMETER;
     if (bbepEinkPower(pState, 1) != BBEP_SUCCESS) return BBEP_IO_ERROR;
 
+    pState->last_error = BBEP_SUCCESS;
     bbepRowControl(pState, ROW_START);
-    for (i = 0; i < pState->native_height; i++) {
+    for (i = 0; i < pState->native_height && pState->last_error == BBEP_SUCCESS; i++) {
         int dy = (pState->iFlags & BB_PANEL_FLAG_MIRROR_Y) ? pState->native_height - 1 - i : i;
         uint8_t *d = &pState->dma_buf[iDMAOff];
         if (ppRows[dy]) {
@@ -3812,7 +3815,10 @@ int bbepRawPass(FASTEPDSTATE *pState, const uint8_t * const *ppRows)
         bbepWriteRow(pState, d, iPitch, (i != 0));
         iDMAOff ^= iPitch;
     }
-    return BBEP_SUCCESS;
+    if (pState->last_error != BBEP_SUCCESS) { // something went wrong, stop
+        bbepEinkPower(pState, 0); // turn off all power
+    }
+    return pState->last_error;
 } /* bbepRawPass() */
 //
 // Copy the current pixels to the previous
