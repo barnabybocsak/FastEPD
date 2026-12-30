@@ -837,6 +837,10 @@ int FASTEPD::rawPass(const uint8_t * const *ppRows)
 {
     return bbepRawPass(&_state, ppRows);
 } /* rawPass() */
+int FASTEPD::setMirror(int iFlags)
+{
+    return bbepSetMirror(&_state, iFlags);
+} /* setMirror() */
 int FASTEPD::smoothUpdate(bool bKeepOn, uint8_t u8Color)
 {
     return bbepSmoothUpdate(&_state, bKeepOn, u8Color);

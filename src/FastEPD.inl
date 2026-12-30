@@ -343,6 +343,7 @@ static uint16_t LUTB_16[256];
 static uint16_t LUTBW_16[256];
 // Lookup tables for grayscale mode
 static uint8_t *pGrayLower = NULL, *pGrayUpper = NULL;
+static uint8_t ucReverse2[256]; // 2-bit pixel order reversed, for mirrored raw passes
 volatile bool dma_is_done = true;
 static uint8_t u8Cache[1024]; // used also for masking a row of 2-bit codes, needs to handle up to 4096 pixels wide
 #ifndef __LINUX__
@@ -1896,12 +1897,66 @@ int bbepSetDefinedPanel(FASTEPDSTATE *pState, int iPanel)
     return BBEP_SUCCESS;
 } /* bbepSetDefinedPanel() */
 //
+// Build the gray and 1-bit lookup tables for the current mirroring flags
+//
+static void bbepBuildLUTs(FASTEPDSTATE *pState)
+{
+    int iPasses = (pState->panelDef.iMatrixSize / 16);
+    uint8_t *pMatrix;
+    // Prepare grayscale lookup tables
+    pMatrix = (uint8_t *)pState->panelDef.pGrayMatrix;
+    for (int j = 0; j < iPasses; j++) {
+        for (int i = 0; i < 256; i++) {
+            if (pState->iFlags & BB_PANEL_FLAG_MIRROR_X) {
+                pGrayLower[j * 256 + i] = (pMatrix[((i & 0xf)*iPasses)+j] << 2) | (pMatrix[((i >> 4)*iPasses)+j]);
+                pGrayUpper[j * 256 + i] = ((pMatrix[((i & 0xf)*iPasses)+j] << 2) | (pMatrix[((i >> 4)*iPasses)+j])) << 4;
+            } else {
+                pGrayLower[j * 256 + i] = (pMatrix[((i >> 4)*iPasses)+j] << 2) | (pMatrix[((i & 0xf)*iPasses)+j]);
+                pGrayUpper[j * 256 + i] = ((pMatrix[((i >> 4)*iPasses)+j] << 2) | (pMatrix[((i & 0xf)*iPasses)+j])) << 4;
+            }
+        } // for i
+    } // for j
+    // Create the lookup tables for 1-bit mode. Allow for inverted and mirrored
+    for (int i=0; i<256; i++) {
+        uint16_t b, w, bw, u16W, u16B, u16BW;
+        u16W = u16B = u16BW = 0;
+        for (int j=0; j<8; j++) {
+            // a 1 means do nothing and 0 means move towards black or white (depending on the LUT)
+            if (pState->iFlags & BB_PANEL_FLAG_MIRROR_X) {
+                if (!(i & (1<<(7-j)))) {
+                    w = 2; b = 1;
+                    bw = 1;
+                } else {
+                    w = 3; b = 3;
+                    bw = 2;
+                }
+            } else {
+                if (!(i & (0x80>>(7-j)))) {
+                    w = 2; b = 1;
+                    bw = 1;
+                } else {
+                    w = 3; b = 3;
+                    bw = 2;
+                }
+            }
+            u16W |= (w << (j * 2));
+            u16B |= (b << (j * 2));
+            u16BW |= (bw << (j * 2));
+        } // for j
+        LUTW_16[i] = __builtin_bswap16(u16W);
+        LUTB_16[i] = __builtin_bswap16(u16B);
+        LUTBW_16[i] = __builtin_bswap16(u16BW);
+    } // for i
+    for (int i=0; i<256; i++) {
+        ucReverse2[i] = (uint8_t)(((i & 3) << 6) | ((i & 0xc) << 2) | ((i & 0x30) >> 2) | ((i & 0xc0) >> 6));
+    }
+} /* bbepBuildLUTs() */
+//
 // For board definitions without an associated display (e.g. EPDiy V7 PCB)
 // Set the display size and flags
 //
 int bbepSetPanelSize(FASTEPDSTATE *pState, int width, int height, int flags, int iVCOM) {
     int iPasses;
-    uint8_t *pMatrix;
 
     if (pState->pCurrent) return BBEP_ERROR_BAD_PARAMETER; // panel size is already set
 
@@ -1955,53 +2010,22 @@ int bbepSetPanelSize(FASTEPDSTATE *pState, int width, int height, int flags, int
         free(pGrayLower);
         return BBEP_ERROR_NO_MEMORY;
     }
-    //Serial.printf("passes = %d\n", iPasses);
-    // Prepare grayscale lookup tables
-    pMatrix = (uint8_t *)pState->panelDef.pGrayMatrix;
-    for (int j = 0; j < iPasses; j++) {
-        for (int i = 0; i < 256; i++) {
-            if (pState->iFlags & BB_PANEL_FLAG_MIRROR_X) {
-                pGrayLower[j * 256 + i] = (pMatrix[((i & 0xf)*iPasses)+j] << 2) | (pMatrix[((i >> 4)*iPasses)+j]);
-                pGrayUpper[j * 256 + i] = ((pMatrix[((i & 0xf)*iPasses)+j] << 2) | (pMatrix[((i >> 4)*iPasses)+j])) << 4;
-            } else {
-                pGrayLower[j * 256 + i] = (pMatrix[((i >> 4)*iPasses)+j] << 2) | (pMatrix[((i & 0xf)*iPasses)+j]);
-                pGrayUpper[j * 256 + i] = ((pMatrix[((i >> 4)*iPasses)+j] << 2) | (pMatrix[((i & 0xf)*iPasses)+j])) << 4;
-            }
-        } // for i
-    } // for j
-    // Create the lookup tables for 1-bit mode. Allow for inverted and mirrored
-    for (int i=0; i<256; i++) {
-        uint16_t b, w, bw, u16W, u16B, u16BW;
-        u16W = u16B = u16BW = 0;
-        for (int j=0; j<8; j++) {
-            // a 1 means do nothing and 0 means move towards black or white (depending on the LUT)
-            if (pState->iFlags & BB_PANEL_FLAG_MIRROR_X) {
-                if (!(i & (1<<(7-j)))) {
-                    w = 2; b = 1;
-                    bw = 1;
-                } else {
-                    w = 3; b = 3;
-                    bw = 2;
-                }
-            } else {
-                if (!(i & (0x80>>(7-j)))) {
-                    w = 2; b = 1;
-                    bw = 1;
-                } else {
-                    w = 3; b = 3;
-                    bw = 2;
-                }
-            }
-            u16W |= (w << (j * 2));
-            u16B |= (b << (j * 2));
-            u16BW |= (bw << (j * 2));
-        } // for j
-        LUTW_16[i] = __builtin_bswap16(u16W);
-        LUTB_16[i] = __builtin_bswap16(u16B);
-        LUTBW_16[i] = __builtin_bswap16(u16BW);
-    } // for i
+    bbepBuildLUTs(pState);
 return BBEP_SUCCESS;
 } /* setPanelSize() */
+//
+// Change BB_PANEL_FLAG_MIRROR_X / BB_PANEL_FLAG_MIRROR_Y after the panel is initialized,
+// e.g. to turn the image upside down. The buffers are not changed; the next update is sent mirrored.
+//
+int bbepSetMirror(FASTEPDSTATE *pState, int iFlags)
+{
+    const int iMask = BB_PANEL_FLAG_MIRROR_X | BB_PANEL_FLAG_MIRROR_Y;
+    if (pState->iPanelType == BB_PANEL_VIRTUAL || pState->iPanelType == BB_PANEL_IT8951) return BBEP_ERROR_BAD_PARAMETER;
+    if (!pGrayLower || !pGrayUpper) return BBEP_ERROR_BAD_PARAMETER;
+    pState->iFlags = (pState->iFlags & ~iMask) | (iFlags & iMask);
+    bbepBuildLUTs(pState);
+    return BBEP_SUCCESS;
+} /* bbepSetMirror() */
 
 //
 // Set the individual brightness of the 1 or 2 front lights
@@ -3786,7 +3810,6 @@ static int IRAM_ATTR bbepPartialUpdate(FASTEPDSTATE *pState, bool bKeepOn, int i
 // it on; finish with a pass of all-NULL rows (neutral) before powering off.
 // If a row times out, the pass stops, the power is turned off and the error
 // is returned.
-// Panels with BB_PANEL_FLAG_MIRROR_X are not supported yet.
 //
 int bbepRawPass(FASTEPDSTATE *pState, const uint8_t * const *ppRows)
 {
@@ -3794,7 +3817,6 @@ int bbepRawPass(FASTEPDSTATE *pState, const uint8_t * const *ppRows)
     int iPitch = pState->native_width / 4;
 
     if (pState->iPanelType == BB_PANEL_VIRTUAL || pState->iPanelType == BB_PANEL_IT8951) return BBEP_ERROR_BAD_PARAMETER;
-    if (pState->iFlags & BB_PANEL_FLAG_MIRROR_X) return BBEP_ERROR_BAD_PARAMETER;
     if (ppRows == NULL) return BBEP_ERROR_BAD_PARAMETER;
     if (bbepEinkPower(pState, 1) != BBEP_SUCCESS) return BBEP_IO_ERROR;
 
@@ -3804,7 +3826,22 @@ int bbepRawPass(FASTEPDSTATE *pState, const uint8_t * const *ppRows)
         int dy = (pState->iFlags & BB_PANEL_FLAG_MIRROR_Y) ? pState->native_height - 1 - i : i;
         uint8_t *d = &pState->dma_buf[iDMAOff];
         if (ppRows[dy]) {
-            memcpy(d, ppRows[dy], iPitch);
+            if (pState->iFlags & BB_PANEL_FLAG_MIRROR_X) {
+                if (((iPitch | (uintptr_t)ppRows[dy] | (uintptr_t)d) & 3) == 0) {
+                    const uint32_t *s = (const uint32_t *)(ppRows[dy] + iPitch) - 1;
+                    uint32_t *d32 = (uint32_t *)d;
+                    for (int n = 0; n < iPitch / 4; n++) {
+                        uint32_t w = __builtin_bswap32(*s--);
+                        w = ((w >> 2) & 0x33333333) | ((w & 0x33333333) << 2);
+                        d32[n] = ((w >> 4) & 0x0f0f0f0f) | ((w & 0x0f0f0f0f) << 4);
+                    }
+                } else {
+                    const uint8_t *s = ppRows[dy] + iPitch - 1;
+                    for (int n = 0; n < iPitch; n++) d[n] = ucReverse2[*s--];
+                }
+            } else {
+                memcpy(d, ppRows[dy], iPitch);
+            }
             iSkipped = 0;
         } else {
             if (iSkipped < 2) { // new skipped section; clear both halves of the DMA buffer (rows alternate between them)

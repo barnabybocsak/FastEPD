@@ -386,6 +386,7 @@ class FASTEPD
     int fastUpdate(bool bKeepOn = false);
     void setPasses(uint8_t iPartialPasses, uint8_t iFullPasses = 5);
     int setRotation(int iAngle);
+    int setMirror(int iFlags); // BB_PANEL_FLAG_MIRROR_X and/or _Y, applied from the next update
     int getRotation(void) { return _state.rotation;}
     void backupPlane(void);
     void invertRect(int x, int y, int w, int h);
